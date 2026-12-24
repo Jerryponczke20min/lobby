@@ -9,6 +9,9 @@ commands:
   ustaw:
     description: Ustawia spawn lub lifesteal
     permission: lobby.admin
+  usun:
+    description: Usuwa lobby, spawn lub lifesteal
+    permission: lobby.admin
   pozycja:
     description: Zaznacza róg lobby
     permission: lobby.admin

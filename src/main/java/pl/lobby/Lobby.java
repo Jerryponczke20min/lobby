@@ -18,6 +18,8 @@ import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
@@ -38,6 +40,7 @@ import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.util.EulerAngle;
+import net.kyori.adventure.title.Title;
 
 import java.io.File;
 import java.io.IOException;
@@ -59,7 +62,7 @@ public final class Lobby extends JavaPlugin implements Listener {
 
     private File plik;
     private YamlConfiguration dane;
-    private NamespacedKey npcKey, kompasKey;
+    private NamespacedKey npcKey, kompasKey, schowekKey, trybKey;
     private final Map<UUID, Location[]> pozycje = new HashMap<>();
     private final Set<UUID> npce = new HashSet<>(); // załadowane NPC do animacji
     private int tick;
@@ -70,8 +73,15 @@ public final class Lobby extends JavaPlugin implements Listener {
         dane = YamlConfiguration.loadConfiguration(plik);
         npcKey = new NamespacedKey(this, "npc");       // wartość = animacja
         kompasKey = new NamespacedKey(this, "kompas");
+        schowekKey = new NamespacedKey(this, "schowek"); // rzeczy schowane na czas lobby
+        trybKey = new NamespacedKey(this, "tryb");
         getServer().getPluginManager().registerEvents(this, this);
         Bukkit.getScheduler().runTaskTimer(this, this::co2ticki, 2L, 2L);
+    }
+
+    @Override
+    public void onDisable() {
+        Bukkit.getOnlinePlayers().forEach(this::oddaj);
     }
 
     private void zapisz() {
@@ -94,15 +104,26 @@ public final class Lobby extends JavaPlugin implements Listener {
             case "ustaw" -> {
                 String co = a.length == 1 ? a[0].toLowerCase(Locale.ROOT) : "";
                 Block b = p.getTargetBlockExact(8);
-                if ((!co.equals("spawn") && !co.equals("lifesteal")) || b == null) {
-                    msg(p, "Popatrz na blok i wpisz /ustaw spawn albo /ustaw lifesteal", NamedTextColor.RED);
+                if (!List.of("spawn", "lifesteal", "lobby").contains(co) || b == null) {
+                    msg(p, "Popatrz na blok i wpisz /ustaw spawn, lifesteal albo lobby", NamedTextColor.RED);
                     return true;
                 }
                 Location loc = b.getLocation().add(0.5, 1, 0.5);
                 loc.setYaw(p.getLocation().getYaw());
-                dane.set(co, loc);
+                dane.set(co.equals("lobby") ? "lobby_punkt" : co, loc);
                 zapisz();
                 msg(p, "Ustawiono " + co + ".", NamedTextColor.GREEN);
+            }
+            case "usun" -> {
+                String co = a.length == 1 ? a[0].toLowerCase(Locale.ROOT) : "";
+                if (!List.of("lobby", "spawn", "lifesteal").contains(co)) {
+                    msg(p, "Użycie: /usun lobby, spawn albo lifesteal", NamedTextColor.RED);
+                    return true;
+                }
+                dane.set(co, null);
+                if (co.equals("lobby")) dane.set("lobby_punkt", null);
+                zapisz();
+                msg(p, "Usunięto " + co + ".", NamedTextColor.GREEN);
             }
             case "pozycja" -> {
                 int n = a.length == 1 && a[0].equals("1") ? 0 : a.length == 1 && a[0].equals("2") ? 1 : -1;
@@ -123,7 +144,9 @@ public final class Lobby extends JavaPlugin implements Listener {
     @EventHandler
     public void onStworz(PlayerCommandPreprocessEvent e) {
         String m = e.getMessage().trim().toLowerCase(Locale.ROOT);
-        if (!m.equals("/stworz lobby") && !m.equals("/stwórz lobby")) return;
+        if (!m.matches("/(stworz|stwórz) lobby( \\d{1,3})?")) return;
+        String[] slowa = m.split(" ");
+        int wysokosc = slowa.length == 3 ? Integer.parseInt(slowa[2]) : 5;
         e.setCancelled(true);
         Player p = e.getPlayer();
         if (!p.hasPermission("lobby.admin")) return;
@@ -139,8 +162,13 @@ public final class Lobby extends JavaPlugin implements Listener {
         dane.set("lobby.x2", x2);
         dane.set("lobby.z1", z1);
         dane.set("lobby.z2", z2);
+        // od dolnej pozycji do kilku kratek nad górną, żeby przelot wysoko się nie liczył
+        int y1 = Math.min(l[0].getBlockY(), l[1].getBlockY()) - 2;
+        int y2 = Math.max(l[0].getBlockY(), l[1].getBlockY()) + wysokosc;
+        dane.set("lobby.y1", y1);
+        dane.set("lobby.y2", y2);
         zapisz();
-        msg(p, "Stworzono lobby " + (x2 - x1 + 1) + " x " + (z2 - z1 + 1) + " (cała wysokość).", NamedTextColor.GREEN);
+        msg(p, "Stworzono lobby " + (x2 - x1 + 1) + " x " + (z2 - z1 + 1) + ", " + wysokosc + " kratek w górę.", NamedTextColor.GREEN);
         // zielone iskierki po obwodzie
         double y = p.getLocation().getY() + 1;
         for (int x = x1; x <= x2 + 1; x++)
@@ -151,14 +179,46 @@ public final class Lobby extends JavaPlugin implements Listener {
 
     private boolean wLobby(Location l) {
         int x = l.getBlockX(), z = l.getBlockZ();
+        int y = l.getBlockY();
         return l.getWorld().getName().equals(dane.getString("lobby.swiat"))
+                && dane.contains("lobby.y1") && y >= dane.getInt("lobby.y1") && y <= dane.getInt("lobby.y2")
                 && x >= dane.getInt("lobby.x1") && x <= dane.getInt("lobby.x2")
                 && z >= dane.getInt("lobby.z1") && z <= dane.getInt("lobby.z2");
     }
 
+    private String tryb(Player p) {
+        return p.getPersistentDataContainer().getOrDefault(trybKey, PersistentDataType.STRING, "spawn");
+    }
+
+    private NamespacedKey ostatnia(String tryb) { return new NamespacedKey(this, "ostatnia_" + tryb); }
+
+    /** Zapamiętuje, gdzie gracz był w aktualnym trybie (poza lobby). */
+    private void zapamietaj(Player p, Location l) {
+        if (wLobby(l) || p.isDead()) return;
+        p.getPersistentDataContainer().set(ostatnia(tryb(p)), PersistentDataType.STRING,
+                l.getWorld().getName() + ";" + l.getX() + ";" + l.getY() + ";" + l.getZ() + ";" + l.getYaw() + ";" + l.getPitch());
+    }
+
+    private Location wczytaj(Player p, String tryb) {
+        String v = p.getPersistentDataContainer().get(ostatnia(tryb), PersistentDataType.STRING);
+        if (v == null) return null;
+        String[] a = v.split(";");
+        World w = Bukkit.getWorld(a[0]);
+        if (w == null) return null;
+        Location l = new Location(w, Double.parseDouble(a[1]), Double.parseDouble(a[2]), Double.parseDouble(a[3]),
+                Float.parseFloat(a[4]), Float.parseFloat(a[5]));
+        return wLobby(l) ? null : l;
+    }
+
+    /** Z lobby wracasz tam, gdzie byłeś ostatnio; za pierwszym razem na ustawiony punkt. */
     private void teleport(Player p, String cel) {
         Location loc = dane.getLocation(cel);
+        if (loc != null && wLobby(p.getLocation())) {
+            Location ostatnie = wczytaj(p, cel);
+            if (ostatnie != null) loc = ostatnie;
+        }
         if (loc == null) { msg(p, "Ten tryb będzie dostępny wkrótce!", NamedTextColor.YELLOW); return; }
+        p.getPersistentDataContainer().set(trybKey, PersistentDataType.STRING, cel);
         p.teleport(loc);
         p.playSound(loc, Sound.ENTITY_ENDERMAN_TELEPORT, 0.8f, 1.2f);
     }
@@ -284,14 +344,14 @@ public final class Lobby extends JavaPlugin implements Listener {
             for (World w : Bukkit.getWorlds())
                 for (ArmorStand s : w.getEntitiesByClass(ArmorStand.class))
                     if (s.getPersistentDataContainer().has(npcKey)) npce.add(s.getUniqueId());
-            Bukkit.getOnlinePlayers().forEach(this::kompas);
+            Bukkit.getOnlinePlayers().forEach(this::ekwipunek);
         }
     }
 
     private boolean npcTeleport(Player p, Entity e) {
         boolean npc = e instanceof ArmorStand && e.getPersistentDataContainer().has(npcKey);
         if (!npc && !dane.getStringList("podpiete").contains(e.getUniqueId().toString())) return false;
-        teleport(p, "spawn");
+        sprawdz(p, () -> teleport(p, "spawn"));
         return true;
     }
 
@@ -315,30 +375,192 @@ public final class Lobby extends JavaPlugin implements Listener {
         if (e.getRightClicked().getPersistentDataContainer().has(npcKey)) e.setCancelled(true);
     }
 
+    // ---------- weryfikacja (anty-bot) ----------
+
+    private static final class Proba {
+        final List<String> zadania; final Runnable potem;
+        int krok; float startYaw; double przeszedl;
+        Proba(List<String> zadania, Runnable potem) { this.zadania = zadania; this.potem = potem; }
+    }
+
+    private final Map<UUID, Proba> proby = new HashMap<>();
+    private final Set<UUID> sprawdzeni = new HashSet<>(); // do wyjścia z serwera
+
+    /** Raz na wejście: trzy losowe ruchy kamerą i kilka kroków, potem wykonuje akcję. */
+    private void sprawdz(Player p, Runnable potem) {
+        if (sprawdzeni.contains(p.getUniqueId())) { potem.run(); return; }
+        if (proby.containsKey(p.getUniqueId())) { pokazZadanie(p); return; }
+        List<String> zadania = new ArrayList<>(List.of("lewo", "prawo", "gora", "dol"));
+        Collections.shuffle(zadania);
+        zadania.remove(0);
+        zadania.add("idz");
+        Proba proba = new Proba(zadania, potem);
+        proba.startYaw = p.getLocation().getYaw();
+        proby.put(p.getUniqueId(), proba);
+        msg(p, "Weryfikacja: wykonaj polecenia z ekranu.", NamedTextColor.YELLOW);
+        pokazZadanie(p);
+    }
+
+    private void pokazZadanie(Player p) {
+        Proba proba = proby.get(p.getUniqueId());
+        if (proba == null) return;
+        String tekst = switch (proba.zadania.get(proba.krok)) {
+            case "lewo" -> "← Obróć kamerę w lewo";
+            case "prawo" -> "Obróć kamerę w prawo →";
+            case "gora" -> "↑ Spójrz w górę";
+            case "dol" -> "↓ Spójrz w dół";
+            default -> "Przejdź kilka kroków";
+        };
+        p.showTitle(Title.title(
+                Component.text("Weryfikacja " + (proba.krok + 1) + "/" + proba.zadania.size(), NamedTextColor.GOLD),
+                Component.text(tekst, NamedTextColor.YELLOW),
+                Title.Times.times(Duration.ZERO, Duration.ofSeconds(15), Duration.ZERO)));
+    }
+
+    @EventHandler
+    public void onWeryfikacja(PlayerMoveEvent e) {
+        Player p = e.getPlayer();
+        Proba proba = proby.get(p.getUniqueId());
+        if (proba == null) return;
+        Location od = e.getFrom(), dokad = e.getTo();
+        float obrot = ((dokad.getYaw() - proba.startYaw) % 360 + 540) % 360 - 180; // od -180 do 180
+        boolean gotowe = switch (proba.zadania.get(proba.krok)) {
+            case "lewo" -> obrot < -50;
+            case "prawo" -> obrot > 50;
+            case "gora" -> dokad.getPitch() < -45;
+            case "dol" -> dokad.getPitch() > 45;
+            default -> (proba.przeszedl += Math.hypot(dokad.getX() - od.getX(), dokad.getZ() - od.getZ())) >= 3;
+        };
+        if (!gotowe) return;
+        p.playSound(p.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.2f);
+        proba.startYaw = dokad.getYaw();
+        if (++proba.krok < proba.zadania.size()) { pokazZadanie(p); return; }
+        proby.remove(p.getUniqueId());
+        sprawdzeni.add(p.getUniqueId());
+        p.clearTitle();
+        msg(p, "Zweryfikowano!", NamedTextColor.GREEN);
+        Bukkit.getScheduler().runTask(this, () -> { if (p.isOnline()) proba.potem.run(); });
+    }
+
     // ---------- kompas i wybór trybu ----------
 
     private boolean jestKompasem(ItemStack i) {
         return i != null && i.hasItemMeta() && i.getItemMeta().getPersistentDataContainer().has(kompasKey);
     }
 
-    /** W lobby gracz ma kompas, poza lobby go traci. */
-    private void kompas(Player p) {
-        boolean lobby = wLobby(p.getLocation());
-        boolean ma = false;
-        ItemStack[] all = p.getInventory().getContents();
-        for (int i = 0; i < all.length; i++) {
-            if (!jestKompasem(all[i])) continue;
-            if (!lobby || ma) p.getInventory().setItem(i, null);
-            ma = true;
+    /** W lobby tylko kompas, poza lobby własne rzeczy. */
+    private void ekwipunek(Player p) {
+        if (p.isDead()) return;
+        if (chroniony(p, p.getLocation())) schowaj(p);
+        else oddaj(p);
+    }
+
+    /**
+     * Schowek leży w danych gracza, więc zapisuje się razem z ekwipunkiem.
+     * Rzeczy, które trafią do gracza w lobby (np. czek), też do niego idą.
+     */
+    private void schowaj(Player p) {
+        var pdc = p.getPersistentDataContainer();
+        ItemStack[] teraz = p.getInventory().getContents();
+        byte[] zapisane = pdc.get(schowekKey, PersistentDataType.BYTE_ARRAY);
+        List<ItemStack> schowek = new ArrayList<>();
+        boolean zmiana = zapisane == null;
+        if (zapisane == null) {
+            for (ItemStack i : teraz) schowek.add(i == null || jestKompasem(i) ? ItemStack.empty() : i);
+        } else {
+            schowek.addAll(Arrays.asList(ItemStack.deserializeItemsFromBytes(zapisane)));
+            for (ItemStack i : teraz)
+                if (i != null && !i.getType().isAir() && !jestKompasem(i)) { schowek.add(i); zmiana = true; }
         }
-        if (!lobby || ma || jestKompasem(p.getItemOnCursor())) return;
-        ItemStack item = ikona(Material.COMPASS, "kompas", txt("✦ Wybór trybu ✦", TextColor.color(0xFFC83D)),
+        if (zmiana) pdc.set(schowekKey, PersistentDataType.BYTE_ARRAY,
+                ItemStack.serializeItemsAsBytes(schowek.toArray(new ItemStack[0])));
+        for (int i = 0; i < teraz.length; i++) {
+            boolean kompasNaMiejscu = i == 4 && jestKompasem(teraz[i]) && teraz[i].getType() == Material.PAPER;
+            if (teraz[i] != null && !kompasNaMiejscu) p.getInventory().setItem(i, null);
+        }
+        if (p.getInventory().getItem(4) == null) p.getInventory().setItem(4, kompas());
+    }
+
+    private void oddaj(Player p) {
+        var pdc = p.getPersistentDataContainer();
+        byte[] zapisane = pdc.get(schowekKey, PersistentDataType.BYTE_ARRAY);
+        List<ItemStack> nowe = new ArrayList<>();
+        ItemStack[] teraz = p.getInventory().getContents();
+        for (int i = 0; i < teraz.length; i++) {
+            if (jestKompasem(teraz[i])) p.getInventory().setItem(i, null);
+            else if (teraz[i] != null) nowe.add(teraz[i]);
+        }
+        if (zapisane == null) return;
+        ItemStack[] schowek = ItemStack.deserializeItemsFromBytes(zapisane);
+        p.getInventory().clear();
+        int sloty = p.getInventory().getContents().length;
+        p.getInventory().setContents(Arrays.copyOf(schowek, sloty));
+        for (int i = sloty; i < schowek.length; i++) nowe.add(schowek[i]);
+        pdc.remove(schowekKey);
+        for (ItemStack item : nowe) {
+            if (item.getType().isAir()) continue;
+            p.getInventory().addItem(item).values()
+                    .forEach(reszta -> p.getWorld().dropItem(p.getLocation(), reszta));
+        }
+    }
+
+    private ItemStack kompas() {
+        ItemStack item = ikona(Material.PAPER, "kompas", // nie COMPASS: WorldEdit teleportuje nim operatorów
+                txt("✦ Wybór trybu ✦", TextColor.color(0xFFC83D)),
                 txt("Kliknij, aby wybrać tryb", NamedTextColor.GRAY));
         ItemMeta m = item.getItemMeta();
+        m.setMaxStackSize(1);
         m.getPersistentDataContainer().set(kompasKey, PersistentDataType.BYTE, (byte) 1);
         item.setItemMeta(m);
-        if (p.getInventory().getItem(4) == null) p.getInventory().setItem(4, item);
-        else p.getInventory().addItem(item);
+        return item;
+    }
+
+    private void zaChwile(Player p) {
+        Bukkit.getScheduler().runTask(this, () -> { if (p.isOnline()) ekwipunek(p); });
+    }
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent e) {
+        Player p = e.getPlayer();
+        Bukkit.getScheduler().runTask(this, () -> {
+            if (!p.isOnline()) return;
+            Location lobby = dane.getLocation("lobby_punkt");
+            if (lobby != null && !wLobby(p.getLocation())) {
+                zapamietaj(p, p.getLocation());
+                p.teleport(lobby);
+            }
+            ekwipunek(p);
+        });
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent e) {
+        zapamietaj(e.getPlayer(), e.getPlayer().getLocation());
+        proby.remove(e.getPlayer().getUniqueId());
+        sprawdzeni.remove(e.getPlayer().getUniqueId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTeleport(PlayerTeleportEvent e) {
+        if (!wLobby(e.getFrom()) && wLobby(e.getTo())) zapamietaj(e.getPlayer(), e.getFrom());
+        zaChwile(e.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onWalk(PlayerMoveEvent e) {
+        boolean bylo = wLobby(e.getFrom()), jest = wLobby(e.getTo());
+        if (bylo == jest) return;
+        if (jest) zapamietaj(e.getPlayer(), e.getFrom());
+        zaChwile(e.getPlayer());
+    }
+
+    @EventHandler public void onRespawn(PlayerRespawnEvent e) { zaChwile(e.getPlayer()); }
+
+    @EventHandler public void onGameMode(PlayerGameModeChangeEvent e) { zaChwile(e.getPlayer()); }
+
+    @EventHandler
+    public void onPickup(EntityPickupItemEvent e) {
+        if (e.getEntity() instanceof Player p && chroniony(p, p.getLocation())) e.setCancelled(true);
     }
 
     private static ItemStack ikona(Material typ, String model, Component nazwa, Component... opis) {
@@ -374,7 +596,7 @@ public final class Lobby extends JavaPlugin implements Listener {
     public void onUse(PlayerInteractEvent e) {
         if (e.getAction() == Action.PHYSICAL || !jestKompasem(e.getItem())) return;
         e.setCancelled(true);
-        menu(e.getPlayer());
+        sprawdz(e.getPlayer(), () -> menu(e.getPlayer()));
     }
 
     @EventHandler
@@ -398,7 +620,12 @@ public final class Lobby extends JavaPlugin implements Listener {
 
     @EventHandler public void onSwap(PlayerSwapHandItemsEvent e) { if (jestKompasem(e.getOffHandItem())) e.setCancelled(true); }
 
-    @EventHandler public void onDeath(PlayerDeathEvent e) { e.getDrops().removeIf(this::jestKompasem); }
+    @EventHandler
+    public void onDeath(PlayerDeathEvent e) {
+        e.getDrops().removeIf(this::jestKompasem);
+        // po śmierci nie wracamy na stare miejsce
+        e.getEntity().getPersistentDataContainer().remove(ostatnia(tryb(e.getEntity())));
+    }
 
     // ---------- ochrona lobby ----------
 
@@ -423,8 +650,9 @@ public final class Lobby extends JavaPlugin implements Listener {
     @Override
     public List<String> onTabComplete(CommandSender s, Command cmd, String alias, String[] a) {
         if (!s.hasPermission("lobby.admin")) return List.of();
-        if (cmd.getName().equals("ustaw")) return List.of("spawn", "lifesteal");
+        if (cmd.getName().equals("ustaw")) return List.of("spawn", "lifesteal", "lobby");
         if (cmd.getName().equals("pozycja")) return List.of("1", "2");
+        if (cmd.getName().equals("usun")) return List.of("lobby", "spawn", "lifesteal");
         if (a.length == 1) return List.of("stworz", "skin", "animacja", "usun", "podepnij");
         if (a.length == 2 && a[0].equalsIgnoreCase("animacja")) return ANIMACJE;
         return List.of();
