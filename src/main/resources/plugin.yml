@@ -1,0 +1,17 @@
+name: Lobby
+version: 1.0.0
+main: pl.lobby.Lobby
+api-version: '1.21'
+commands:
+  npc:
+    description: NPC teleportujący na spawn
+    permission: lobby.admin
+  ustaw:
+    description: Ustawia spawn lub lifesteal
+    permission: lobby.admin
+  pozycja:
+    description: Zaznacza róg lobby
+    permission: lobby.admin
+permissions:
+  lobby.admin:
+    default: op
